@@ -131,7 +131,18 @@ async function connect() {
   const url = buildWsUrl(cred.token, cred.notary_token || null);
   const ws = createWS(url);
   ws.binaryType = 'arraybuffer';
-  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = (e) => rej(new Error('ws error')); ws.onclose = () => rej(new Error('ws closed before open')); });
+  await new Promise((res, rej) => {
+    let settled = false;
+    const fail = (err) => { if (!settled) { settled = true; rej(err); } };
+    ws.on('unexpected-response', (_req, r) => {
+      const err = new Error('ws http ' + r.statusCode);
+      err.httpStatus = r.statusCode;
+      fail(err);
+    });
+    ws.onopen = () => { if (!settled) { settled = true; res(); } };
+    ws.onerror = (e) => fail(new Error(e && e.message ? 'ws error: ' + e.message : 'ws error'));
+    ws.onclose = () => fail(new Error('ws closed before open'));
+  });
 
   const next = () => new Promise((resolve, reject) => {
     const t = setTimeout(() => reject(new Error('handshake timeout')), 10000);
@@ -270,4 +281,24 @@ async function main() {
 }
 
 if (require.main === module) { main().catch(e => { console.error('ERR:', e.message); process.exit(1); }); }
-module.exports = { connect, rpcCall, ROUTES, mintToken, COOKIE_PATH, DATA_DIR: paths.DATA_DIR, LOG_DIR: paths.LOG_DIR };
+
+async function wakeVm() {
+  await discoverVmId();
+  const res = await fetch('https://muse.ai/api/hatch/vm/wake', {
+    method: 'POST',
+    headers: { ...BROWSER_HDR, 'Cookie': cookiesHeader() },
+    body: JSON.stringify({
+      vm_id: VM_ID,
+      retry_count: 0,
+      away_ms: 0,
+      connect_attempt_id: crypto.randomUUID(),
+      open_id: crypto.randomUUID(),
+      wake_trigger: 'mount',
+    }),
+  });
+  const txt = await res.text();
+  if (!res.ok) throw new Error(`wake ${res.status}: ${txt.slice(0, 200)}`);
+  try { return JSON.parse(txt); } catch { return { raw: txt }; }
+}
+
+module.exports = { connect, rpcCall, ROUTES, mintToken, wakeVm, COOKIE_PATH, DATA_DIR: paths.DATA_DIR, LOG_DIR: paths.LOG_DIR };
