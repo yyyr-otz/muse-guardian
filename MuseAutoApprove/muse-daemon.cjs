@@ -159,14 +159,32 @@ async function sweep(conn, opts, rpc) {
   return done;
 }
 
-/* 带自愈的连接：会话类错误（ENOENT/401/403）自动登录（最多 4 轮）；网络抖动直接重试 */
+function errCause(e) {
+  const c = e && e.cause;
+  return c ? (c.code || c.message || String(c)) : null;
+}
+
+let lastWakeAt = 0;
+
+/* 带自愈的连接：会话类错误（ENOENT/401/403）自动登录（最多 4 轮）；502 自动唤醒；网络抖动直接重试 */
 async function connectWithHeal(rpc) {
   let lastErr = null;
   for (let i = 1; i <= 4; i++) {
     try { return await rpc.connect(); }
     catch (e) {
       lastErr = e;
-      log({ event: 'connect_retry', attempt: i, error: e.message });
+      log({ event: 'connect_retry', attempt: i, error: e.message, ...(errCause(e) ? { cause: errCause(e) } : {}) });
+      let woke = false;
+      if ((e.httpStatus === 502 || /ws http 502|ws error/i.test(e.message || '')) && Date.now() - lastWakeAt > 45000) {
+        try {
+          lastWakeAt = Date.now();
+          const wr = await rpc.wakeVm();
+          log({ event: 'vm_wake_ok', status: wr && wr.status ? wr.status : 'ok' });
+          woke = true;
+        } catch (ew) {
+          log({ event: 'vm_wake_error', error: ew.message, ...(errCause(ew) ? { cause: errCause(ew) } : {}) });
+        }
+      }
       if (needsLogin(e)) {
         try {
           const r = await login({ log: m => log({ event: 'login', msg: m }) });
@@ -177,7 +195,7 @@ async function connectWithHeal(rpc) {
           blockedExit(e2);
         }
       }
-      await new Promise(r => setTimeout(r, 2000));
+      await new Promise(r => setTimeout(r, woke ? 4000 : 2000));
     }
   }
   throw lastErr;
@@ -285,7 +303,7 @@ async function connectWithHeal(rpc) {
     if (Date.now() - lastTouch > TOUCH_MS) {
       try { await rpc.mintToken(); lastTouch = Date.now(); log({ event: 'session_touch_ok' }); }
       catch (e) {
-        log({ event: 'session_touch_error', error: e.message });
+        log({ event: 'session_touch_error', error: e.message, ...(errCause(e) ? { cause: errCause(e) } : {}) });
         if (needsLogin(e)) {
           try {
             const r = await login({ log: m => log({ event: 'login', msg: m }) });
@@ -302,7 +320,7 @@ async function connectWithHeal(rpc) {
       try { conn.ws.close(); } catch {}
       await new Promise(r => setTimeout(r, 1500));
       try { conn = await connectWithHeal(rpc); log({ event: 'reconnected' }); }
-      catch (e2) { log({ event: 'reconnect_error', error: e2.message }); await new Promise(r => setTimeout(r, 5000)); }
+      catch (e2) { log({ event: 'reconnect_error', error: e2.message, ...(errCause(e2) ? { cause: errCause(e2) } : {}) }); await new Promise(r => setTimeout(r, 5000)); }
     }
     await new Promise(r => setTimeout(r, opts.interval));
   }
