@@ -124,7 +124,7 @@ function buildDecideParams(id, opts) {
 function needsLogin(e) {
   const s = String((e && e.message) || e);
   // VM 绑定不匹配：重新登录（发 OTP）修不好，直接熔断
-  if (guard.isVmAuthNoMatch(e)) blockedExit(guard.tripBlock('vm_auth_no_match', s, x => log(x)));
+  if (guard.isVmAuthNoMatch(e)) return false;
   return /ENOENT|token (401|403)|unauthor|forbidden|invalid session/i.test(s);
 }
 
@@ -175,7 +175,7 @@ async function connectWithHeal(rpc) {
       lastErr = e;
       log({ event: 'connect_retry', attempt: i, error: e.message, ...(errCause(e) ? { cause: errCause(e) } : {}) });
       let woke = false;
-      if ((e.httpStatus === 502 || /ws http 502|ws error/i.test(e.message || '')) && Date.now() - lastWakeAt > 45000) {
+      if ((e.httpStatus === 502 || guard.isVmAuthNoMatch(e) || /ws http 502|ws error/i.test(e.message || '')) && Date.now() - lastWakeAt > 45000) {
         try {
           lastWakeAt = Date.now();
           const wr = await rpc.wakeVm();
@@ -301,7 +301,7 @@ async function connectWithHeal(rpc) {
       trimLog(DLOG); trimLog(ALOG); trimLog(CONSOLE_LOG);
     }
     if (Date.now() - lastTouch > TOUCH_MS) {
-      try { await rpc.mintToken(); lastTouch = Date.now(); log({ event: 'session_touch_ok' }); }
+      try { await rpc.mintToken(); lastTouch = Date.now(); log({ event: 'session_touch_ok' }); rpc.wakeVm().then(wr => log({ event: 'session_wake_ok', status: wr && wr.status ? wr.status : 'ok' })).catch(ew => log({ event: 'session_wake_error', error: ew.message, ...(errCause(ew) ? { cause: errCause(ew) } : {}) })); }
       catch (e) {
         log({ event: 'session_touch_error', error: e.message, ...(errCause(e) ? { cause: errCause(e) } : {}) });
         if (needsLogin(e)) {
